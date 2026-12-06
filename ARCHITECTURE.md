@@ -248,15 +248,15 @@ requests never touch the database:
   pending queue depth for that code, so results are correct even between
   worker ticks.
 
-Three paths were benchmarked (1,000 iterations each):
+Three paths were benchmarked (1,000 iterations each, two independent runs):
 
 | Scenario | Avg (ms) | Median (ms) | P99 (ms) |
 |----------|----------|-------------|----------|
-| DB-only (pre-cache) | 8.07 | 7.58 | 13.25 |
-| Cache + DB write (intermediate) | 7.74 | 7.38 | 10.96 |
-| **Cache + queue (hot path)** | **0.29** | **0.27** | **0.56** |
+| DB-only (pre-cache) | 8.1 – 25.8 | 7.6 – 11.2 | 13.2 – 247 |
+| Cache + DB write (intermediate) | 7.7 – 24.7 | 7.4 – 10.9 | 11.0 – 245 |
+| **Cache + queue (hot path)** | **0.3 – 0.6** | **0.3 – 0.6** | **0.6 – 1.0** |
 
-**Hot-path speedup vs pre-cache: 27.6×.**
+**Hot-path speedup vs pre-cache: 27.6× – 40.8×.**
 
 **Why this matters:** An earlier iteration cached the URL but still
 performed a synchronous DB write to increment `click_count`. That

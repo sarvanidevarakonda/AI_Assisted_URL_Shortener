@@ -1,7 +1,12 @@
+import ipaddress
+import re
 from datetime import datetime
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, field_validator
+
+MAX_URL_LEN = 2048
+CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class URLRequest(BaseModel):
@@ -12,43 +17,64 @@ class URLRequest(BaseModel):
     @field_validator("original_url")
     @classmethod
     def validate_original_url(cls, value: str) -> str:
-        """Ensure the URL is structurally valid and uses HTTP or HTTPS."""
+        """Ensure the URL is structurally valid, safe, and uses HTTP/HTTPS."""
         if not isinstance(value, str) or not value.strip():
             raise ValueError("original_url must be a non-empty string")
 
         value = value.strip()
 
-        if not value.startswith(("http://", "https://")):
-            raise ValueError("original_url must start with http:// or https://")
+        if len(value) > MAX_URL_LEN:
+            raise ValueError("URL is too long")
+        if CTRL_RE.search(value):
+            raise ValueError("URL contains control characters")
+        if any(ch.isspace() for ch in value):
+            raise ValueError("URL must not contain whitespace")
+        if value.startswith("//"):
+            raise ValueError("URL must include a scheme (http/https)")
 
         try:
-            parsed = urlparse(value)
+            parsed = urlsplit(value)
         except ValueError as exc:
-            raise ValueError(f"original_url is not a valid URL: {exc}") from exc
+            raise ValueError(f"Invalid URL: {exc}") from exc
 
         if parsed.scheme not in ("http", "https"):
-            raise ValueError("original_url must use http or https scheme")
+            raise ValueError("URL must use http or https scheme")
+        if not parsed.hostname:
+            raise ValueError("URL must include a host")
+        if parsed.username or parsed.password or "@" in parsed.netloc:
+            raise ValueError("URL must not contain userinfo (@)")
 
-        if not parsed.netloc:
-            raise ValueError("original_url must include a host")
+        try:
+            if parsed.port is not None and not (1 <= parsed.port <= 65535):
+                raise ValueError("Invalid port")
+        except ValueError:
+            raise ValueError("Invalid port")
 
-        # Reject whitespace anywhere in the URL (common pasted-input bug).
-        if any(ch.isspace() for ch in value):
-            raise ValueError("original_url must not contain whitespace")
-
-        # Basic host sanity: must contain a dot or be localhost.
-        host = parsed.hostname or ""
-        if host != "localhost" and "." not in host:
+        host = parsed.hostname.lower()
+        
+        # Allow localhost for local development
+        if host == "localhost":
+            return value
+            
+        # Must contain a dot (e.g. example.com)
+        if "." not in host:
             raise ValueError("original_url host must be a domain name or localhost")
+
+        try:
+            ip = ipaddress.ip_address(host)
+            if any([ip.is_private, ip.is_loopback, ip.is_link_local, ip.is_reserved, ip.is_multicast, ip.is_unspecified]):
+                raise ValueError("Destination IP is not allowed (private/internal)")
+        except ValueError:
+            # Not an IP address, check if it's a blocked internal hostname
+            if host.endswith((".local", ".internal", ".localhost")):
+                raise ValueError("Destination hostname is not allowed (internal)")
 
         return value
 
 
 class URLResponse(BaseModel):
     """Response containing a shortened URL and its original URL."""
-
     model_config = ConfigDict(from_attributes=True)
-
     short_code: str
     short_url: str
     original_url: str
@@ -56,9 +82,7 @@ class URLResponse(BaseModel):
 
 class AnalyticsResponse(BaseModel):
     """Response containing URL metadata and click analytics."""
-
     model_config = ConfigDict(from_attributes=True)
-
     original_url: str
     short_code: str
     click_count: int
