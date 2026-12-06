@@ -543,3 +543,92 @@ Full ownership of the final codebase rests with the candidate.
 was rejected, corrected, or redesigned by the engineer, with a
 repeatable command to verify each one. That makes the ownership claim
 reviewable rather than asserted.
+
+
+---
+
+## 7. `AI_LOG.md` — append this section
+
+```markdown
+
+---
+
+## Corrections, rejections, and course changes
+
+The log below documents concrete AI suggestions that were rejected, corrected,
+or reversed after review, test failures, or new evidence. Each entry cites the
+specific finding that triggered the change.
+
+### Entry 1 — Fail-close `database.py` broke test collection
+
+- **Suggestion:** Make `database.py` raise `RuntimeError` if `DATABASE_URL` is
+  unset (fix for silent SQLite fallback in production).
+- **What broke:** `tests/test_main.py` began failing at import with
+  `RuntimeError: DATABASE_URL must be set`. Root cause: `tests/conftest.py`
+  set env vars inside a pytest fixture, which runs **after** module import —
+  so `import main` in `test_main.py` triggered `database.py` before the env
+  vars existed.
+- **Review finding:** CI logs showed `collected 28 items / 2 errors` and a
+  collection-time `RuntimeError`, not a test failure.
+- **Correction:** Moved all `os.environ[...]` setup to the **top** of
+  `tests/conftest.py`, before any `import main` / `from database import ...`.
+- **Evidence:** commit `7249667`. Before: `30 passed, 28 errors`. After:
+  `59 passed`.
+- **Lesson recorded:** fail-close config requires import-order discipline in
+  test harnesses — the harness itself becomes a dependency.
+
+### Entry 2 — `_pending_clicks_for` was dead code
+
+- **Suggestion (earlier iteration):** Keep `_pending_clicks_for` in
+  `routes_analytics.py` for potential future "pending clicks" reporting.
+- **Rejected because:** The function was defined but never called. Grep
+  confirmed zero callers. If wired in, it would double-count pending clicks
+  against `url_mappings.click_count`, because a pending message becomes a
+  committed row once the worker drains — so the reported count would flicker.
+- **Correction:** Deleted the function. Exposed the pending depth as an
+  observable signal instead, via `shortener_click_queue_depth` in the
+  `/metrics` endpoint (which reads `XLEN` on the stream).
+- **Evidence:** commit `7249667`. `test_analytics_increments` still passes;
+  `tests/integration/test_full_stack.py::test_full_click_lifecycle` still
+  passes against real Postgres + Redis.
+- **Lesson recorded:** dead code that "might be useful later" is risk, not
+  optionality — especially when its behavior would silently disagree with
+  the live data path.
+
+### Entry 3 — `app/config.py` duplicate
+
+- **Suggestion (from a refactor pass):** Create `app/config.py` so `app/`
+  modules can use `from app.config import ...` for package-local imports.
+- **Rejected because:** Grep of all `.py` files showed **zero** imports from
+  `app.config`. The only real imports were `from config import ...` from
+  `database.py` and `routes_urls.py`. The file was a byte-for-byte duplicate
+  of the root `config.py` — a classic refactor leftover that would silently
+  drift from the canonical file.
+- **Correction:** Deleted `app/config.py`. Confirmed with:
+  `Select-String -Path app\**\*.py, *.py -Pattern "from app.config|from config"`.
+- **Evidence:** commit `7249667`. All 59 tests still pass. No import errors.
+- **Lesson recorded:** during a package refactor, unused duplicate modules
+  are worse than no modules — they cost nothing at first and every future
+  config change has to remember which one is live.
+
+### Entry 4 — CI driver mismatch (psycopg vs psycopg2)
+
+- **Suggestion (earlier iteration):** Leave `requirements.txt` unpinned so
+  `pip install` picks up latest patches.
+- **What broke:** CI installed SQLAlchemy 2.0.52, whose `postgresql://` URL
+  defaults to the **psycopg3** driver (`psycopg`), not psycopg2. Local venv
+  had SQLAlchemy 2.0.x pre-2.0.52 with the older default. CI failed with
+  `ModuleNotFoundError: No module named 'psycopg'`.
+- **Review finding:** CI log showed
+  `ImportError while loading conftest` → `main.py:11` → `database.py:33` →
+  `create_engine` → `psycopg.import_dbapi` → `ModuleNotFoundError: No module
+  named 'psycopg'`. Exit code 4 (pytest usage error, not test failure).
+- **Correction:** (a) Use explicit driver URLs (`postgresql+psycopg2://`) in
+  `tests.yml`, `tests/conftest.py`, `alembic/env.py`, `.env.example`.
+  (b) Pin `requirements.txt` to exact working versions from `pip freeze`.
+- **Evidence:** commit `7249667` + follow-up CI commit. After the fix, CI is
+  green; `59 passed` locally.
+- **Lesson recorded:** "latest patches" is a non-deterministic CI. The
+  default driver for a SQLAlchemy URL scheme can change between minor
+  versions — always pin, and always be explicit when a scheme has multiple
+  drivers.

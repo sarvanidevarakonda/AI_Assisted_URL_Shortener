@@ -1,0 +1,58 @@
+{
+  "requirement": "Add OAuth login to our existing API-key auth so enterprise customers can use SSO",
+  "category": "brownfield",
+  "author": "engineering",
+  "date": "2026-12-06",
+  "interpreted_problem": "The app currently authenticates API requests with X-API-Key headers. Enterprise customers want SSO via their identity provider. We need to add an OAuth flow that lets a user obtain a token which the app treats equivalently to an API key for all existing owner-scoped routes, without breaking existing API-key clients.",
+  "ambiguities_and_assumptions": [
+    {"question": "Do we keep API keys, or replace them entirely?", "assumption": "Keep both. Existing API-key clients must not break. OAuth becomes an additional auth method."},
+    {"question": "Which OAuth flows (authorization code, client credentials)?", "assumption": "Authorization code for human users; client credentials for machine clients. Both issue a bearer token the app validates."},
+    {"question": "How does an OAuth identity map to an existing owner_id?", "assumption": "Add a user_identities table: (provider, subject, owner_id). First OAuth login for a new subject creates an owner_id; subsequent logins reuse it."},
+    {"question": "Who configures the SSO connection (customer admin vs. our team)?", "assumption": "Customer admin, via a new /admin/sso endpoints. Requires role field on APIKey table."}
+  ],
+  "sequenced_tasks": [
+    {"id": "T1", "title": "Add role column to api_keys", "description": "Migration + model. Values: user | admin. Default user.", "depends_on": []},
+    {"id": "T2", "title": "Add user_identities table", "description": "(provider, subject) unique; owner_id FK. Migration + model.", "depends_on": ["T1"]},
+    {"id": "T3", "title": "OAuth provider config", "description": "Env-driven provider config, discovery URL, client_id/secret", "depends_on": []},
+    {"id": "T4", "title": "OAuth callback endpoint", "description": "Exchange code for token; validate id_token; upsert user_identities; issue app bearer token", "depends_on": ["T2", "T3"]},
+    {"id": "T5", "title": "Bearer-token dependency", "description": "require_principal: accept either X-API-Key or Authorization: Bearer; both resolve to Principal(owner_id, role)", "depends_on": ["T2"]},
+    {"id": "T6", "title": "SSO admin endpoints", "description": "POST/GET /admin/sso for customer admins; requires role=admin", "depends_on": ["T1", "T5"]},
+    {"id": "T7", "title": "Regression suite", "description": "All existing API-key tests must pass unmodified. New OAuth tests for happy path, invalid token, expired token, unknown subject, role enforcement", "depends_on": ["T4", "T5", "T6"]}
+  ],
+  "ai_prompts": [
+    {"task_id": "T5", "prompt": "Refactor require_api_key into require_principal that accepts either X-API-Key or Authorization: Bearer. Both should return a Principal with owner_id and role. Do not break existing tests.", "purpose": "Minimize churn in every route; keep auth logic centralized."},
+    {"task_id": "T7", "prompt": "List every existing test that exercises auth and confirm none of them use internal symbols that the refactor would break.", "purpose": "Engineer used the AI output as a checklist, then grepped the repo to confirm."}
+  ],
+  "proposed_artifacts": {
+    "code": [
+      "app/security/auth.py — add require_principal, keep require_api_key as thin alias",
+      "app/security/oauth.py — new: provider config, code exchange, id_token validation",
+      "app/api/routes_admin.py — new: /admin/sso CRUD for admins",
+      "app/db/models.py — UserIdentity, Role enum",
+      "alembic/versions/xxx_add_role_and_user_identities.py"
+    ],
+    "api": [
+      "GET /auth/oauth/{provider}/login — redirect to provider",
+      "GET /auth/oauth/{provider}/callback — exchange + issue app token",
+      "POST /admin/sso (role=admin) — configure SSO connection",
+      "GET /admin/sso (role=admin) — list SSO connections"
+    ],
+    "tests": [
+      "tests/test_oauth.py::test_oauth_happy_path",
+      "tests/test_oauth.py::test_oauth_invalid_token — 401",
+      "tests/test_oauth.py::test_oauth_expired_token — 401",
+      "tests/test_oauth.py::test_existing_api_key_clients_still_work — regression",
+      "tests/test_admin.py::test_admin_requires_role — 403 for role=user"
+    ]
+  },
+  "acceptance_checks": [
+    {"id": "A1", "check": "All existing API-key tests pass without modification", "how_to_verify": "python -m pytest tests/test_main.py -v — 26 passed"},
+    {"id": "A2", "check": "New OAuth user gets an owner_id; second login returns same owner_id", "how_to_verify": "python -m pytest tests/test_oauth.py::test_oauth_owner_stable -v"},
+    {"id": "A3", "check": "role=user cannot access /admin/sso", "how_to_verify": "python -m pytest tests/test_admin.py -v"}
+  ],
+  "risks": [
+    {"risk": "Existing routes call require_api_key directly, not through a resolver", "mitigation": "Add require_principal and make require_api_key = require_principal internally; all existing routes get the new path for free", "severity": "medium"},
+    {"risk": "OAuth provider downtime blocks login for SSO users", "mitigation": "API-key auth remains available as fallback; document per-customer", "severity": "medium"},
+    {"risk": "Migration touches live api_keys table", "mitigation": "Add nullable role column, backfill user, then set NOT NULL. Test migration on a production-like dump before deploy", "severity": "high"}
+  ]
+}

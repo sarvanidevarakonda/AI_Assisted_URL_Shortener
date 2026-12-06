@@ -1,0 +1,78 @@
+{
+  "requirement": "Shorten URLs with click analytics, reliable counting, and a production-grade security surface",
+  "category": "greenfield",
+  "author": "engineering",
+  "date": "2026-12-06",
+  "interpreted_problem": "A user submits a long URL and receives a short code. Other users (or the same user) visit the short URL and are redirected to the original. Every click is counted once and surfaced in an analytics endpoint scoped to the URL's owner. The system must not lose clicks when Redis is degraded, and the worker that flushes clicks must be crash-recoverable.",
+  "ambiguities_and_assumptions": [
+    {
+      "question": "Is click counting synchronous (visible immediately after redirect) or eventually consistent?",
+      "assumption": "Eventually consistent via Redis Streams + worker. Redirect is fast; counting lands within ~1s. Tested via ClickFlushWorker.run_once()."
+    },
+    {
+      "question": "Are short codes user-customizable?",
+      "assumption": "Not in this iteration. Random 6-char codes from [a-zA-Z0-9]. Collision handling via retry loop."
+    },
+    {
+      "question": "What happens when Redis is down?",
+      "assumption": "Fail-open for reads (DB query), best-effort DB increment for writes. Never return a 5xx on a valid redirect."
+    },
+    {
+      "question": "What is the authentication model for owners vs. visitors?",
+      "assumption": "Owners use API keys (X-API-Key). Visitors need no auth (redirect is public). Analytics is owner-scoped."
+    }
+  ],
+  "sequenced_tasks": [
+    {"id": "T1", "title": "Persistence layer", "description": "URLMapping, ClickEvent, APIKey models + Alembic migration with unique constraints", "depends_on": []},
+    {"id": "T2", "title": "URL validation", "description": "Reject userinfo, private/loopback/link-local IPs, control chars, over-length URLs", "depends_on": []},
+    {"id": "T3", "title": "Shorten endpoint", "description": "API-key auth, idempotent per (url, owner), collision retry loop", "depends_on": ["T1", "T2"]},
+    {"id": "T4", "title": "Redirect endpoint", "description": "Read-through cache + Redis Stream enqueue + DB fallback on enqueue failure", "depends_on": ["T1"]},
+    {"id": "T5", "title": "Click worker", "description": "Redis Streams + ack-after-commit + xautoclaim for crash recovery + idempotent via msg_id PK", "depends_on": ["T4"]},
+    {"id": "T6", "title": "Analytics endpoint", "description": "Owner-scoped read of click_count from Postgres", "depends_on": ["T1"]},
+    {"id": "T7", "title": "Observability", "description": "Structured JSON logs, /health, /ready, /metrics", "depends_on": ["T1"]},
+    {"id": "T8", "title": "CI", "description": "GitHub Actions with postgres:16 + redis:7 services; real-dep integration tests", "depends_on": ["T3", "T4", "T5"]}
+  ],
+  "ai_prompts": [
+    {"task_id": "T2", "prompt": "Write a URL validator that rejects userinfo, private/loopback IPs, cloud metadata endpoints, control characters, and over-length URLs. Return a safe error message that does not echo the raw URL.", "purpose": "Bootstrap security hardening; engineer reviewed and added cloud metadata host block list and length limit."},
+    {"task_id": "T5", "prompt": "Implement a click worker that reads from a Redis Stream, writes to Postgres, and only acks after the commit succeeds. Handle crash recovery with xautoclaim.", "purpose": "Encode the ack-after-commit invariant; engineer verified with test_worker_does_not_ack_on_db_failure."},
+    {"task_id": "T4", "prompt": "In the redirect handler, if the Redis Stream xadd fails, fall back to a direct DB increment without failing the redirect.", "purpose": "Satisfy reliability requirement #1; engineer discovered the initial version could 500 the redirect if the DB was also down, and wrapped it in _record_click_fallback."}
+  ],
+  "proposed_artifacts": {
+    "code": [
+      "app/db/models.py — URLMapping, ClickEvent (msg_id PK), APIKey",
+      "app/security/url_validator.py — hardened URL validator",
+      "app/security/auth.py — API-key hashing + fail-close pepper",
+      "app/api/routes_urls.py — shorten + redirect with fallback helper",
+      "app/worker/click_worker.py — Redis Streams worker, xautoclaim",
+      "app/repositories/click_event_repo.py — idempotent increment"
+    ],
+    "api": [
+      "POST /shorten (auth) — { original_url } -> { short_code, short_url, original_url }",
+      "GET /{short_code} — 307 redirect, enqueues click",
+      "GET /analytics/{short_code} (auth, owner-scoped) — { click_count, ... }",
+      "GET /health, /ready, /metrics"
+    ],
+    "tests": [
+      "tests/test_url_validation.py — 28 parametrized URL validation cases",
+      "tests/test_main.py::test_analytics_increments — async click ends up in analytics after worker drain",
+      "tests/integration/test_full_stack.py::test_full_click_lifecycle — end-to-end real Postgres + Redis",
+      "tests/integration/test_full_stack.py::test_cache_hit_enqueue_failure_falls_back_to_db — reliability path",
+      "tests/integration/test_full_stack.py::test_worker_does_not_ack_on_db_failure — ack invariant",
+      "tests/integration/test_full_stack.py::test_worker_recovery_after_crash — xautoclaim"
+    ]
+  },
+  "acceptance_checks": [
+    {"id": "A1", "check": "A click on a valid short URL results in a 307 redirect and, within 1s, click_count increments by 1", "how_to_verify": "python -m pytest tests/integration/test_full_stack.py::test_full_click_lifecycle -v"},
+    {"id": "A2", "check": "When Redis xadd fails on a cache hit, the click is still counted via DB fallback and the redirect is served", "how_to_verify": "python -m pytest tests/integration/test_full_stack.py::test_cache_hit_enqueue_failure_falls_back_to_db -v"},
+    {"id": "A3", "check": "Worker does not ack a message whose DB write raised", "how_to_verify": "python -m pytest tests/integration/test_full_stack.py::test_worker_does_not_ack_on_db_failure -v"},
+    {"id": "A4", "check": "A crashed worker's pending message is reclaimed and applied", "how_to_verify": "python -m pytest tests/integration/test_full_stack.py::test_worker_recovery_after_crash -v"},
+    {"id": "A5", "check": "Malicious/internal URLs are rejected with 400 without echoing the URL", "how_to_verify": "python -m pytest tests/test_url_validation.py -v"},
+    {"id": "A6", "check": "CI runs unit + integration tests against real Postgres + Redis", "how_to_verify": "GitHub Actions → CI workflow → green"}
+  ],
+  "risks": [
+    {"risk": "Multiple app instances share the same Redis Stream consumer name", "mitigation": "CONSUMER_NAME defaults to socket.gethostname(); override via WORKER_CONSUMER_NAME per pod", "severity": "high"},
+    {"risk": "Production silently falls back to SQLite if DATABASE_URL is unset", "mitigation": "database.py raises RuntimeError unless ENV is dev/test/local", "severity": "high"},
+    {"risk": "Fallback DB increment is not idempotent (retry double-counts)", "mitigation": "Accepted: redirect has no client-supplied idempotency key; the fallback only fires when Redis is already degraded", "severity": "low"},
+    {"risk": "Rate limiting is per-IP behind a proxy, collapsing all users into one bucket", "mitigation": "Documented; per-owner keying is a follow-up requiring principal resolution before rate limit", "severity": "medium"}
+  ]
+}

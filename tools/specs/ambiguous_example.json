@@ -1,0 +1,44 @@
+{
+  "requirement": "Make the service faster",
+  "category": "ambiguous",
+  "author": "engineering",
+  "date": "2026-12-06",
+  "interpreted_problem": "The requirement is not actionable as stated. 'Faster' is not a metric, and 'the service' is not a specific surface. Before any code changes, we need to (a) identify which endpoints or workflows the requester cares about, (b) establish a measurement, (c) decide what 'fast enough' means. This spec captures the disambiguation before committing to an approach.",
+  "ambiguities_and_assumptions": [
+    {"question": "Which surface is slow — shorten, redirect, analytics, or admin?", "assumption": "Redirect is the highest-traffic path and the one the user feels. Start there."},
+    {"question": "Faster for whom — end users, batch clients, or internal jobs?", "assumption": "End users clicking short links. Optimize the redirect p95."},
+    {"question": "What is the current baseline?", "assumption": "Unknown until measured. First task is to instrument and benchmark."},
+    {"question": "What is the target?", "assumption": "Cut p95 redirect latency by at least 30% and keep DB query count per redirect ≤ 1 on cache hit (already true) and ≤ 2 on cache miss."}
+  ],
+  "sequenced_tasks": [
+    {"id": "T1", "title": "Measure", "description": "Add tools/benchmark_redirect.py; capture baseline p50/p95 for cache hit and cache miss; count DB queries per request", "depends_on": []},
+    {"id": "T2", "title": "Identify the bottleneck", "description": "Analyze benchmark output. Is time in Redis, Postgres, JSON serialization, or Python overhead?", "depends_on": ["T1"]},
+    {"id": "T3", "title": "Set the target", "description": "Convert 'faster' into a concrete number the requester agrees to", "depends_on": ["T1"]},
+    {"id": "T4", "title": "Optimize (only after T3)", "description": "Depends entirely on T2 output. Cannot be planned before measurement.", "depends_on": ["T2", "T3"]},
+    {"id": "T5", "title": "Verify no regression", "description": "Re-run benchmark + full test suite + integration tests", "depends_on": ["T4"]}
+  ],
+  "ai_prompts": [
+    {"task_id": "T1", "prompt": "Write a benchmark script that measures p50 and p95 latency for the redirect endpoint, distinguishing cache hit from cache miss, and counts SQL queries per request via SQLAlchemy event listeners.", "purpose": "Make 'fast' measurable before optimizing."},
+    {"task_id": "T2", "prompt": "Given the benchmark output, list the top three candidate bottlenecks in order of likely impact. Do not propose fixes yet.", "purpose": "Force diagnosis before solution."}
+  ],
+  "proposed_artifacts": {
+    "code": [
+      "tools/benchmark_redirect.py — measures redirect latency + DB query count"
+    ],
+    "api": [
+      "(no API changes until T4; the workflow is deliberately front-loaded on measurement)"
+    ],
+    "tests": [
+      "No new tests in T1-T3. T4's tests depend on which optimization T2 identifies."
+    ]
+  },
+  "acceptance_checks": [
+    {"id": "A1", "check": "Baseline captured with p50, p95, and DB query count for both cache-hit and cache-miss paths", "how_to_verify": "python tools/benchmark_redirect.py"},
+    {"id": "A2", "check": "Requester agrees to a concrete numeric target before any optimization work starts", "how_to_verify": "Signed off in a comment on this spec; T3 completes"}
+  ],
+  "risks": [
+    {"risk": "Optimizing the wrong surface (analytics while users feel redirect)", "mitigation": "T1 measures redirect first; analytics is only considered if the requester confirms it's the pain point", "severity": "high"},
+    {"risk": "Regressing correctness while chasing latency", "mitigation": "Every optimization runs the full test suite plus integration tests", "severity": "high"},
+    {"risk": "Stopping at 'looks faster' without a defensible number", "mitigation": "A2 requires explicit numeric sign-off", "severity": "medium"}
+  ]
+}
