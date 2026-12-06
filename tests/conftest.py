@@ -3,7 +3,7 @@ import os
 # ─── MUST be set BEFORE importing main / database / anything from app ───
 PG_URL = os.getenv(
     "TEST_DATABASE_URL",
-    "postgresql://postgres:postgres@localhost:5432/shortener_test",
+    "postgresql+psycopg2://postgres:postgres@localhost:5432/shortener_test",
 )
 REDIS_URL = os.getenv("TEST_REDIS_URL", "redis://localhost:6379/15")
 
@@ -28,15 +28,11 @@ import app.api.routes_analytics
 import app.worker.click_worker
 
 
-# ═══════════════════════════════════════════════════════════════════
-# Integration fixtures (used by tests/integration/*.py)
-# ═══════════════════════════════════════════════════════════════════
-
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="session", autouse=True)
 def setup_postgres_db():
     """Creates the test database and runs Alembic migrations."""
     admin_engine = create_engine(
-        "postgresql://postgres:postgres@localhost:5432/postgres",
+        "postgresql+psycopg2://postgres:postgres@localhost:5432/postgres",
         isolation_level="AUTOCOMMIT",
     )
     with admin_engine.connect() as conn:
@@ -53,7 +49,7 @@ def setup_postgres_db():
 
 
 @pytest.fixture
-def real_db(setup_postgres_db):
+def real_db():
     engine = create_engine(PG_URL)
     SessionLocal = sessionmaker(bind=engine)
     db = SessionLocal()
