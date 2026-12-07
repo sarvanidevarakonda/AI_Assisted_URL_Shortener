@@ -1,3 +1,9 @@
+> **Document status — Phase 2 historical.** This document records AI
+> corrections from the Phase 2 build. Commands referencing `benchmark.py`
+> or test counts (23) reflect Phase 2 and are no longer current. For the
+> current state see `tools/benchmark_redirect.py` (0 DB queries on cache
+> hit) and `README.md` (59 tests passing). The AI corrections themselves
+> remain valid.
 # AI Ownership Evidence
 
 This document ties specific AI-related claims in `AI_LOG.md` and
