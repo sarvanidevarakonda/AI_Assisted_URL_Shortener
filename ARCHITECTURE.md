@@ -1,4 +1,18 @@
-﻿# Architecture Overview
+﻿> **Document status — mixed-version.** Sections 1-10 describe the Phase 2
+> architecture (pre-refactor: everything in `main.py`, SQLite-only, RPUSH
+> queue). See the section **"Cache & click-tracking performance"** at the
+> bottom of this document for the current architecture and benchmark numbers.
+> For the current file layout see `README.md`. For evolution see `CHANGELOG.md`.
+>
+> **Current state (as of this commit):**
+> - Worker lives in `app/worker/click_worker.py`, drains Redis Streams into
+>   PostgreSQL (not SQLite, not RPUSH)
+> - 59 tests pass (`tests/test_main.py`, `tests/test_url_validation.py`,
+>   `tests/integration/test_full_stack.py`)
+> - CI green on real Postgres 16 + Redis 7
+> - Benchmark: 10.07 ms p50 (cache hit, 0 DB queries) vs 19.60 ms p50 (cache miss, 1 DB query)
+
+# Architecture Overview
 
 ## 1. System Design
 
@@ -35,7 +49,7 @@ The URL shortener follows a classic three-layer design:
 | Validation | schemas.py | Request/response contracts, input sanitization |
 | Domain model | models.py | Persistent entity + ORM mapping |
 | Persistence | database.py | Engine, session factory, session lifecycle, Redis client |
-| Background worker | main.py (`ClickFlushWorker`) | Drains the Redis click queue into SQLite every 5s |
+| Background worker | `app/worker/click_worker.py` (`ClickFlushWorker`) | Drains Redis Streams into PostgreSQL; ack-after-commit, crash-recoverable via `xautoclaim` |
 | Tests | tests/test_main.py | Endpoint behavior, cache paths, fail-open, concurrency |
 | Benchmark | benchmark.py | Three-path latency comparison (DB-only, cache+DB, cache+queue) |
 
@@ -82,7 +96,7 @@ The URL shortener follows a classic three-layer design:
    filtered by matching short_code).
 4. Return AnalyticsResponse with `click_count = db_count + pending`.
 
-### Background worker â€” ClickFlushWorker
+### Background worker -- ClickFlushWorker
 
 1. Runs in a daemon thread, started in the FastAPI lifespan handler.
 2. Every 5 seconds:
@@ -98,7 +112,7 @@ The URL shortener follows a classic three-layer design:
 In main.py, GET /{short_code} is declared before
 GET /analytics/{short_code}. Because /{short_code} matches a single
 path segment and /analytics/{short_code} matches two, requests to
-/analytics/abc do not collide â€” FastAPI matches the more specific
+/analytics/abc do not collide -- FastAPI matches the more specific
 two-segment route.
 
 This is currently correct but fragile. If a future single-segment
@@ -140,7 +154,7 @@ Design choices:
 | Property | Value |
 |----------|-------|
 | Cache backend | Redis-compatible (Memurai for local dev, Redis for prod) |
-| Failure mode | Fail-open â€” falls through to atomic DB increment on Redis outage |
+| Failure mode | Fail-open -- falls through to atomic DB increment on Redis outage |
 | Consistency | Eventual for click_count (max 5s lag); analytics endpoint adds pending depth |
 | Latency bound | 1s Python-level timeout via ThreadPoolExecutor |
 
@@ -170,7 +184,7 @@ engineer review. Concrete touchpoints:
 | Testing | Generated 7 pytest cases with fixtures | Diagnosed sys.path issue, chose python -m pytest; added 4 more tests |
 | Debugging | Suggested fixes when tests failed | Verified fixes in the active venv, not Copilot's shell |
 | Caching | Added Redis layer + cache-hit test | Reviewed fail-open behavior, verified cache writes |
-| Queue design | Not generated â€” engineer-directed | Designed queue-based click tracking; measured 27.6x hot-path gain |
+| Queue design | Not generated -- engineer-directed | Designed queue-based click tracking; measured 27.6x hot-path gain |
 | Documentation | Assisted with phrasing | Authored the final narrative and validation story |
 
 Key pattern: Copilot's runtime claims ("package not installed") were
@@ -182,7 +196,7 @@ fail-open timeout wrapper, Copilot generated the helper functions but
 did not wire them into the redirect handler, and left the direct
 `redis_client.get` calls in place. It also introduced an indentation
 error on the replacement line. Both issues were caught by reading the
-diff and running `python -m py_compile` â€” the fix is recorded in the
+diff and running `python -m py_compile` -- the fix is recorded in the
 main.py section of AI_LOG.md with the specific evidence.
 
 ## 7. Design Trade-offs
@@ -191,7 +205,7 @@ main.py section of AI_LOG.md with the specific evidence.
 |----------|-------------|-----------------|
 | SQLite | PostgreSQL | Zero-config dev; sufficient for prototype scope |
 | secrets for codes | uuid4() truncated | Direct character-set control; easier to keep 6 chars |
-| 6-char codes | 8-char codes | 62^6 ~= 5.6 x 10^10 space â€” adequate for demo scale |
+| 6-char codes | 8-char codes | 62^6 ~= 5.6 x 10^10 space -- adequate for demo scale |
 | Inline click_count (batched) | Separate events table | Simpler model; queue already provides async batching |
 | Dependency override in tests | Mock the DB | Real SQLite exercises actual SQL and constraints |
 | Redis cache with fail-open | Fail-closed on Redis error | Redirects must keep working even if cache is down |
@@ -205,8 +219,8 @@ main.py section of AI_LOG.md with the specific evidence.
 | POST | /shorten | Create a short URL (idempotent) |
 | GET | /{short_code} | Redirect to original URL (307), queue a click |
 | GET | /analytics/{short_code} | Return click count (DB + pending) and metadata |
-| GET | /health | Liveness probe â€” process is up |
-| GET | /ready | Readiness probe â€” DB and Redis reachable |
+| GET | /health | Liveness probe -- process is up |
+| GET | /ready | Readiness probe -- DB and Redis reachable |
 | GET | /docs | Swagger UI (auto-generated) |
 | GET | /openapi.json | OpenAPI schema (auto-generated) |
 
@@ -252,19 +266,19 @@ Three paths were benchmarked (1,000 iterations each, two independent runs):
 
 | Scenario | Avg (ms) | Median (ms) | P99 (ms) |
 |----------|----------|-------------|----------|
-| DB-only (pre-cache) | 8.1 â€“ 25.8 | 7.6 â€“ 11.2 | 13.2 â€“ 247 |
-| Cache + DB write (intermediate) | 7.7 â€“ 24.7 | 7.4 â€“ 10.9 | 11.0 â€“ 245 |
-| **Cache + queue (hot path)** | **0.3 â€“ 0.6** | **0.3 â€“ 0.6** | **0.6 â€“ 1.0** |
+| DB-only (pre-cache) | 8.1 -- 25.8 | 7.6 -- 11.2 | 13.2 -- 247 |
+| Cache + DB write (intermediate) | 7.7 -- 24.7 | 7.4 -- 10.9 | 11.0 -- 245 |
+| **Cache + queue (hot path)** | **0.3 -- 0.6** | **0.3 -- 0.6** | **0.6 -- 1.0** |
 
-**Hot-path speedup vs pre-cache: 27.6Ã— â€“ 40.8Ã—.**
+**Hot-path speedup vs pre-cache: 27.6x -- 40.8x.**
 
 **Why this matters:** An earlier iteration cached the URL but still
 performed a synchronous DB write to increment `click_count`. That
-design only reduced latency from 8.07 ms to 7.74 ms â€” a ~4%
+design only reduced latency from 8.07 ms to 7.74 ms -- a ~4%
 improvement, because the DB write dominated. Moving click tracking
 to a Redis queue and draining it via a background worker removes the
 DB write from the hot path entirely. The hot path now serves in
-**0.29 ms on average, 27.6Ã— faster than the pre-cache baseline.**
+**0.29 ms on average, 27.6x faster than the pre-cache baseline.**
 
 **Trade-off:** `click_count` in the database lags behind real clicks
 by up to one worker interval (5 seconds). The analytics endpoint
@@ -297,23 +311,23 @@ productionization (see section 10).
 
 ### Known Bottlenecks at Higher Scale
 
-1. **SQLite single-writer lock** â€” becomes a bottleneck above ~100 writes/sec.
+1. **SQLite single-writer lock** -- becomes a bottleneck above ~100 writes/sec.
    *Mitigation:* swap to PostgreSQL (see section 10).
-2. **Worker flush cadence** â€” clicks are batched every 5 seconds, so
+2. **Worker flush cadence** -- clicks are batched every 5 seconds, so
    the persisted count lags slightly behind real traffic. For higher
    throughput, scale horizontally by sharding the queue key
    (`clicks:queue:{shard}`) and running multiple workers, each owning
    a shard. Increments are already atomic, so no lost updates.
-3. **Cache cold-start** â€” first lookup for a new code always hits the DB.
+3. **Cache cold-start** -- first lookup for a new code always hits the DB.
    *Mitigation:* warm the cache proactively on `POST /shorten`; consider
    a shared cache across instances (Redis is already in place).
-4. **Single-region deployment** â€” no CDN or edge caching.
+4. **Single-region deployment** -- no CDN or edge caching.
    *Mitigation:* read replicas + CDN for popular codes.
 
 ### Explicit Trade-Off Statement
 
 The scale-relevant design choices are documented and **measured for the
-backend path** (27.6Ã— hot-path speedup over the pre-cache baseline).
+backend path** (27.6x hot-path speedup over the pre-cache baseline).
 HTTP-layer load testing is deferred to productionization. The design
 correctness and validation story is complete; the remaining gap is
 empirical throughput testing under concurrent HTTP load.
@@ -341,16 +355,16 @@ If this were to move to production:
 ## Cache & click-tracking performance
 
 The redirect path is a read-through cache with async click counting. The cache
-eliminates the **Postgres read** on the hot path â€” the click write is moved
+eliminates the **Postgres read** on the hot path -- the click write is moved
 off the request entirely, and only the cache lookup remains synchronous.
 
 ### Path-by-path cost
 
 | Path | Redis calls | Postgres calls | When it happens |
 |---|---|---|---|
-| **Cache hit** | 1Ã— `GET` + 1Ã— `XADD` | **0** | Normal steady state (URL already cached) |
-| **Cache miss** | 1Ã— `GET` (miss) + 1Ã— `SET` + 1Ã— `XADD` | 1Ã— `SELECT` | First visit after cache TTL, or first visit ever |
-| **Fallback** (Redis down) | 0 (all Redis calls time out and return `None`) | **1Ã— `UPDATE`** | Only when the stream enqueue fails â€” the click is counted, redirect still served |
+| **Cache hit** | 1x `GET` + 1x `XADD` | **0** | Normal steady state (URL already cached) |
+| **Cache miss** | 1x `GET` (miss) + 1x `SET` + 1x `XADD` | 1x `SELECT` | First visit after cache TTL, or first visit ever |
+| **Fallback** (Redis down) | 0 (all Redis calls time out and return `None`) | **1x `UPDATE`** | Only when the stream enqueue fails -- the click is counted, redirect still served |
 
 The key correctness property: **on the cache-hit path, no Postgres query runs
 in the request handler.** The click lands via the worker, asynchronously, when

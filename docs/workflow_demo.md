@@ -1,4 +1,4 @@
-# Requirement-to-engineering workflow
+﻿# Requirement-to-engineering workflow
 
 A small, demonstrable tool that lets a reviewer enter a requirement and see
 structured output. This is **engineer-led**, not an autonomous agent: the
@@ -8,13 +8,13 @@ tool enforces structure, the engineer fills the analysis.
 
 Every requirement is rendered with seven sections:
 
-1. **Interpreted problem** — restated in one paragraph with extracted keywords
-2. **Ambiguities & assumptions** — open questions and the working assumption for each
-3. **Sequenced tasks** — with explicit dependencies (what blocks what)
-4. **AI prompts / assistance points** — the exact prompts used, tied to tasks
-5. **Proposed artifacts** — code paths, API contracts, tests
-6. **Acceptance checks** — each with a verification command
-7. **Risks** — each with a mitigation and a severity
+1. **Interpreted problem** -- restated in one paragraph with extracted keywords
+2. **Ambiguities & assumptions** -- open questions and the working assumption for each
+3. **Sequenced tasks** -- with explicit dependencies (what blocks what)
+4. **AI prompts / assistance points** -- the exact prompts used, tied to tasks
+5. **Proposed artifacts** -- code paths, API contracts, tests
+6. **Acceptance checks** -- each with a verification command
+7. **Risks** -- each with a mitigation and a severity
 
 ## How to run it
 
