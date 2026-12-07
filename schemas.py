@@ -52,7 +52,9 @@ class URLRequest(BaseModel):
 
         host = parsed.hostname.lower()
         
-        # Allow localhost for local development
+        # Localhost passes Pydantic here to give a clean 400 from the URL validator
+        # downstream (which enforces the stricter policy). Do not add IP checks here —
+        # url_validator.validate_url() owns the security policy.
         if host == "localhost":
             return value
             
