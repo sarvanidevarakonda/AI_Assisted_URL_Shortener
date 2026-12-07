@@ -471,7 +471,7 @@ meant the cache did not actually avoid a DB round-trip.
 | models.py | | ✅ | | Fixed deprecated API + added nullable constraint |
 | schemas.py | | ✅ | | Structural URL validation added in Part 2 |
 | main.py | | ✅ | | Lifespan refactor + OpenAPI metadata + cache + queue + worker + logging + rate limit |
-| tests/test_main.py | | ✅ | | Grew from 7 to 18 tests |
+| tests/test_main.py | | ✅ | | Grew from 7 → 26 tests in test_main.py; 59 total across the suite |
 | benchmark.py | | ✅ | | Redesigned as three-path comparison |
 | Redis caching layer | | ✅ | | Copilot added helpers but not wired in; fixed manually |
 | workflow.py | ✅ | | | Engineer-directed design; Copilot assisted with structure |
