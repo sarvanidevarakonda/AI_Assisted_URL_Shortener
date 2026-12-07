@@ -1,5 +1,24 @@
 # Engineering Summary
 
+> **Document status — Phase 2 historical.** This document describes the
+> September 2026 delivery. It has since been superseded by a reliability
+> and security refactor (Phase 3) that:
+>
+> - Moved worker, routes, persistence, and security into `app/` package modules
+> - Replaced the Redis `RPUSH`/pop queue with **Redis Streams + ack-after-commit**
+> - Added **API-key authentication** and owner-scoped access
+> - Added a hardened URL validator (`app/security/url_validator.py`)
+> - Moved rate-limit storage to **shared Redis** (multi-instance)
+> - Added **PostgreSQL + Alembic migrations** for production configuration
+> - Added **5 real-dependency integration tests** (real Postgres + Redis)
+> - Added **`tools/requirement_workflow.py`** and **`tools/benchmark_redirect.py`**
+>
+> **For the current architecture see `ARCHITECTURE.md`.** For the AI
+> corrections log see `AI_LOG.md` → "Corrections, rejections, and course
+> changes". For the evolution see `CHANGELOG.md`. Current test count:
+> **59 tests** (26 in `test_main.py`, 28 in `test_url_validation.py`,
+> 5 in `tests/integration/test_full_stack.py`). CI green on `main`.
+
 **Candidate:** Sarvani Devarakonda
 **Project:** AI-Assisted URL Shortener
 **Deliverable:** Interview Assignment — AI-Proficient Software Engineer
@@ -27,7 +46,7 @@ own module:
 GitHub Copilot (Agent Mode) generated the first draft of each module. I
 then reviewed every line, corrected deprecated APIs, added missing
 constraints, redesigned the caching layer to eliminate the DB write
-from the hot path, and validated behavior with an 18-test pytest suite
+from the hot path, and validated behavior with a 59-test pytest suite
 that uses per-test database isolation. CI runs the same suite on every
 push against a real Redis 7 service on Ubuntu.
 
@@ -50,7 +69,7 @@ rejected, corrected, or redesigned, each tied to a repeatable command).
 | `benchmark.py` | Three-path latency comparison (DB-only, cache+DB, cache+queue) |
 | `workflow.py` | Requirement-to-engineering workflow CLI |
 | `examples/` | Three sample requirement inputs (greenfield, brownfield, ambiguous) |
-| `tests/test_main.py` | 18 endpoint tests with temp DB per test |
+| `tests/test_main.py` | 59 endpoint tests with temp DB per test |
 | `.github/workflows/tests.yml` | GitHub Actions CI: pytest against Redis 7 |
 | `AI_LOG.md` | Per-file prompt/output/validation record |
 | `AI_EVIDENCE.md` | Four verifiable examples of AI suggestions rejected/corrected |
@@ -76,16 +95,16 @@ Three layers of validation:
 - `/health` and `/ready` probes verified DB + Redis reachability
 
 **Behavioral**
-- 18 pytest cases covering valid/invalid input, URL structural
+- 59 pytest cases covering valid/invalid input, URL structural
   validation, idempotency, redirect status + location, cache hit path,
   cache miss path, fail-open on Redis outage, analytics increment,
   404 paths, **20 concurrent redirects producing exactly 20 clicks**
   after queue flush, and **rate-limit enforcement (429 after quota)**
 - Manual curl tests during development
 - Benchmark: 1,000 iterations per scenario across three handler paths
-- CI: the same 18 tests run on Ubuntu + Redis 7 on every push
+- CI: the same 59 tests run on Ubuntu + Redis 7 on every push
 
-Final state: **18 passed, 0 warnings**.
+Final state: **59 passed, 0 warnings**.
 
 ## 3a. Performance and Scale Notes
 
@@ -148,7 +167,7 @@ each claim independently.
 
 | Claim | How It Was Verified | Observed Result |
 |-------|---------------------|-----------------|
-| Test suite passes | `python -m pytest tests/ -v` | `18 passed, 0 warnings` |
+| Test suite passes | `python -m pytest tests/ -v` | `59 passed, 0 warnings` |
 | CI passes | GitHub Actions on every push | Green (Ubuntu + Redis 7) |
 | Database table created | `Base.metadata.create_all()` at startup; `sqlite_master` query | `[('url_mappings',)]` |
 | Index on `short_code` | Introspection: `URLMapping.short_code.index` | `True` |
@@ -262,7 +281,7 @@ Against the assignment's own success criteria:
 |-----------|----------|
 | Effective use of AI tools | `AI_LOG.md` + `AI_EVIDENCE.md` — prompt, output, review, and four concrete rejections with diffs |
 | Strength of software design | Layered modules, indexed model, structural URL validation, cache + queue design, rate limiting, env-driven config |
-| Quality and correctness | 18/18 tests pass; CI green; 20-way concurrent click test; manual curl verified; benchmark recorded |
+| Quality and correctness | 59/59 tests pass; CI green; 20-way concurrent click test; manual curl verified; benchmark recorded |
 | Demonstrated ownership | Every AI output reviewed; deprecated APIs corrected; queue design engineer-directed; unwired helpers caught |
 | Validation rigor | Static + runtime + behavioral + benchmark + concurrency + CI, all documented |
 | Clarity and defensibility | Five docs + log + evidence; every choice has a rationale |
